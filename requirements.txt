@@ -1,0 +1,44 @@
+# Walkie XR Teleoperation Requirements
+# =====================================
+#
+# Installation:
+#   conda create -n walkie-teleop python=3.10 -y
+#   conda activate walkie-teleop
+#   conda install -c conda-forge pinocchio -y
+#   pip install -r requirements.txt
+#
+# =====================================
+
+# Core dependencies
+numpy>=1.24.0
+scipy>=1.10.0
+
+# Optimization (for IK solver)
+casadi>=3.6.0
+
+# Note: Pinocchio should be installed via conda:
+#   conda install -c conda-forge pinocchio
+
+# Camera and image processing
+opencv-python>=4.8.0
+Pillow>=10.0.0
+
+# Keyboard input (for keyboard teleop)
+pynput>=1.7.0
+sshkeyboard>=2.3.1
+
+# Data recording (LeRobot v3.0 format)
+pyarrow>=14.0.0
+pandas>=2.0.0
+
+# VR/XR communication (optional - for VR teleop)
+vuer>=0.0.72
+pyzmq>=25.0.0
+
+# Visualization (optional)
+matplotlib>=3.7.0
+meshcat>=0.3.2
+
+# Utilities
+tqdm>=4.65.0
+pyyaml>=6.0.0
