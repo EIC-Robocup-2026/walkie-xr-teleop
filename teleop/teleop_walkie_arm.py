@@ -4,7 +4,7 @@
 This script integrates:
 - TeleVuer for Quest 3 VR input (wrist poses, pinch gestures)
 - WalkieArmController for robot control (IK solving, motion commands)
-- LeRobotRecorder for dataset recording (LeRobot v3.0 format)
+- LeRobotDataset for dataset recording (LeRobot v3.0 format)
 - MultiImageReader for camera streaming from shared memory
 
 Usage:
@@ -27,7 +27,7 @@ import os
 import sys
 import threading
 import time
-from typing import Optional
+from typing import Optional, Any
 
 import numpy as np
 
@@ -36,10 +36,8 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
 sys.path.insert(0, parent_dir)
 
-# Add TeleVuer to path
-televuer_path = os.path.join(
-    parent_dir, "_ref", "xr_teleoperate", "teleop", "televuer", "src"
-)
+# Add TeleVuer to path (from local televuer submodule)
+televuer_path = os.path.join(parent_dir, "televuer", "src")
 if os.path.exists(televuer_path):
     sys.path.insert(0, televuer_path)
 
@@ -59,16 +57,26 @@ logger = logging.getLogger(__name__)
 # Import robot control modules
 from teleop.robot_control.walkie_arm_controller import WalkieArmController
 from teleop.robot_control.walkie_arm_config import WalkieArmConfig, DEFAULT_CONFIG
-from teleop.utils.lerobot_recorder import LeRobotRecorder, WalkieDatasetFeatures
+from teleop.utils.dataset_config import create_walkie_dataset, WALKIE_CAMERA_NAMES
+
+# Try importing LeRobotDataset
+try:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    HAS_LEROBOT = True
+except ImportError:
+    HAS_LEROBOT = False
+    LeRobotDataset = None
+    logger.warning("lerobot package not found. Recording will be disabled.")
 
 # Try importing TeleVuer
 try:
     from televuer.tv_wrapper import TeleVuerWrapper, TeleData
 
     HAS_TELEVUER = True
-except ImportError:
+except ImportError as e:
     HAS_TELEVUER = False
-    logger.warning("TeleVuer not found. VR input will be simulated.")
+    logger.warning(f"TeleVuer not found: {e}. VR input will be simulated.")
 
 # Try importing shared memory camera reader
 try:
@@ -85,25 +93,28 @@ except ImportError:
 # =============================================================================
 
 # Global state flags
-START = False  # Enable to start robot following VR user motion
+FOLLOWING = False  # Toggle: robot following VR user motion (r key toggles)
 STOP = False  # Enable to begin system exit procedure
-READY = False  # Ready to (1) enter START state, (2) enter RECORD_RUNNING state
+READY = False  # Ready to (1) enter FOLLOWING state, (2) enter RECORD_RUNNING state
 RECORD_RUNNING = False  # True if recording is active
 RECORD_TOGGLE = False  # Toggle recording state
 
 
 def on_key_press(key: str) -> None:
     """Handle keyboard input for state transitions."""
-    global STOP, START, RECORD_TOGGLE
+    global STOP, FOLLOWING, RECORD_TOGGLE
 
     if key == "r":
-        START = True
-        logger.info("START command received - robot following enabled")
+        FOLLOWING = not FOLLOWING
+        if FOLLOWING:
+            logger.info("FOLLOWING enabled - robot now tracking VR motion")
+        else:
+            logger.info("FOLLOWING paused - robot stopped tracking")
     elif key == "q":
-        START = False
+        FOLLOWING = False
         STOP = True
         logger.info("STOP command received - initiating shutdown")
-    elif key == "s" and START:
+    elif key == "s" and FOLLOWING:
         RECORD_TOGGLE = True
         logger.info("RECORD_TOGGLE command received")
     else:
@@ -112,9 +123,9 @@ def on_key_press(key: str) -> None:
 
 def get_state() -> dict:
     """Return current state for IPC communication."""
-    global START, STOP, RECORD_RUNNING, READY
+    global FOLLOWING, STOP, RECORD_RUNNING, READY
     return {
-        "START": START,
+        "FOLLOWING": FOLLOWING,
         "STOP": STOP,
         "READY": READY,
         "RECORD_RUNNING": RECORD_RUNNING,
@@ -196,8 +207,9 @@ class WalkieTeleop:
         # Initialize components
         self.tv_wrapper: Optional[TeleVuerWrapper] = None
         self.arm_controller: Optional[WalkieArmController] = None
-        self.recorder: Optional[LeRobotRecorder] = None
+        self.dataset: Optional[LeRobotDataset] = None
         self.camera_reader: Optional[MultiImageReader] = None
+        self._current_task: str = "teleoperation"
 
         self._setup_televuer()
         self._setup_arm_controller()
@@ -257,28 +269,48 @@ class WalkieTeleop:
             self.camera_reader = None
 
     def _setup_recorder(self) -> None:
-        """Setup LeRobot data recorder."""
+        """Setup LeRobot dataset for recording."""
         if not self.args.record:
-            self.recorder = None
+            self.dataset = None
+            return
+
+        if not HAS_LEROBOT:
+            logger.error("lerobot package not installed. Recording disabled.")
+            self.dataset = None
             return
 
         output_dir = os.path.join(self.args.task_dir, self.args.task_name)
         try:
-            self.recorder = LeRobotRecorder(
-                output_dir=output_dir,
+            self.dataset = create_walkie_dataset(
                 repo_id=f"walkie/{self.args.task_name}",
-                fps=self.frequency,
+                root=output_dir,
+                fps=int(self.frequency),
             )
-            logger.info(f"Recorder initialized: {output_dir}")
+            self._current_task = self.args.task_name
+            logger.info(f"LeRobotDataset initialized: {output_dir}")
         except Exception as e:
-            logger.error(f"Failed to initialize recorder: {e}")
-            self.recorder = None
+            logger.error(f"Failed to initialize dataset: {e}")
+            self.dataset = None
 
-    def _get_pinch_value(self, tele_data: TeleData, side: str) -> float:
+    def _create_placeholder_image(
+        self, height: int = 480, width: int = 640
+    ) -> np.ndarray:
+        """Create a black placeholder image for missing cameras.
+
+        Args:
+            height: Image height in pixels
+            width: Image width in pixels
+
+        Returns:
+            Black image array of shape (height, width, 3)
+        """
+        return np.zeros((height, width, 3), dtype=np.uint8)
+
+    def _get_pinch_value(self, tele_data: Any, side: str) -> float:
         """Get normalized pinch/trigger value (0=open, 1=closed).
 
         Args:
-            tele_data: Teleop data from VR
+            tele_data: Teleop data from VR (TeleData or SimulatedTeleData)
             side: "left" or "right"
 
         Returns:
@@ -336,15 +368,15 @@ class WalkieTeleop:
 
     def run(self) -> None:
         """Run the main teleoperation loop."""
-        global START, STOP, READY, RECORD_RUNNING, RECORD_TOGGLE
+        global FOLLOWING, STOP, READY, RECORD_RUNNING, RECORD_TOGGLE
 
         logger.info("=" * 60)
         logger.info("  Walkie XR Teleoperation System")
         logger.info("=" * 60)
-        logger.info("  [r] - Start robot following")
+        logger.info("  [r] - Toggle robot following (pause/resume)")
         logger.info("  [q] - Stop and exit")
         if self.args.record:
-            logger.info("  [s] - Start/Save recording (toggle)")
+            logger.info("  [s] - Start/Save recording (toggle, requires following)")
         logger.info("=" * 60)
         logger.info("  WARNING: Keep your distance and stay safe!")
         logger.info("=" * 60)
@@ -352,26 +384,11 @@ class WalkieTeleop:
         READY = True
 
         try:
-            # Wait for start signal
-            while not START and not STOP:
-                time.sleep(0.033)
-
-                # Stream camera to VR while waiting
-                if self.camera_reader and self.tv_wrapper:
-                    images = self.camera_reader.read_images()
-                    if images and "head" in images:
-                        self.tv_wrapper.render_to_xr(images["head"])
-
-            if STOP:
-                return
-
-            logger.info("Starting robot tracking...")
-
-            # Main loop
+            # Main loop - runs continuously, FOLLOWING controls robot motion
             while not STOP:
                 loop_start = time.time()
 
-                # Get VR pose data
+                # Get VR pose data (always, for camera streaming)
                 tele_data = self.tv_wrapper.get_tele_data()
 
                 # Get camera images
@@ -384,51 +401,61 @@ class WalkieTeleop:
                         if "head" in images:
                             self.tv_wrapper.render_to_xr(images["head"])
 
-                # Get pinch values for grippers
-                left_pinch = self._get_pinch_value(tele_data, "left")
-                right_pinch = self._get_pinch_value(tele_data, "right")
+                # Only control robot when FOLLOWING is enabled
+                if FOLLOWING:
+                    # Get pinch values for grippers
+                    left_pinch = self._get_pinch_value(tele_data, "left")
+                    right_pinch = self._get_pinch_value(tele_data, "right")
 
-                # Solve IK and send to robot
-                joint_q, _ = self.arm_controller.set_ee_poses(
-                    left_pose=tele_data.left_wrist_pose,
-                    right_pose=tele_data.right_wrist_pose,
-                    scale_to_robot=True,
-                )
-
-                # Set gripper positions
-                self.arm_controller.set_grippers(left=left_pinch, right=right_pinch)
-
-                # Handle recording
-                if self.args.record and RECORD_TOGGLE:
-                    RECORD_TOGGLE = False
-                    if not RECORD_RUNNING:
-                        self.recorder.start_episode()
-                        RECORD_RUNNING = True
-                        logger.info("Recording started")
-                    else:
-                        self.recorder.end_episode()
-                        RECORD_RUNNING = False
-                        logger.info("Recording stopped and saved")
-
-                # Record frame if recording
-                if self.args.record and RECORD_RUNNING and self.recorder:
-                    state = self._build_state_vector()
-                    action = self._build_action_vector(joint_q, left_pinch, right_pinch)
-
-                    # Prepare camera images for recorder
-                    record_images = {}
-                    if "head" in camera_images:
-                        record_images["head"] = camera_images["head"]
-                    if "left" in camera_images:
-                        record_images["left_wrist"] = camera_images["left"]
-                    if "right" in camera_images:
-                        record_images["right_wrist"] = camera_images["right"]
-
-                    self.recorder.add_frame(
-                        state=state,
-                        action=action,
-                        images=record_images if record_images else None,
+                    # Solve IK and send to robot
+                    joint_q, _ = self.arm_controller.set_ee_poses(
+                        left_pose=tele_data.left_wrist_pose,
+                        right_pose=tele_data.right_wrist_pose,
+                        scale_to_robot=True,
                     )
+
+                    # Set gripper positions
+                    self.arm_controller.set_grippers(left=left_pinch, right=right_pinch)
+
+                    # Handle recording toggle
+                    if self.args.record and RECORD_TOGGLE and self.dataset:
+                        RECORD_TOGGLE = False
+                        if not RECORD_RUNNING:
+                            # Episode starts implicitly with first add_frame
+                            RECORD_RUNNING = True
+                            logger.info("Recording started")
+                        else:
+                            # Save current episode
+                            self.dataset.save_episode()
+                            RECORD_RUNNING = False
+                            logger.info("Episode saved")
+
+                    # Record frame if recording
+                    if self.args.record and RECORD_RUNNING and self.dataset:
+                        state = self._build_state_vector()
+                        action = self._build_action_vector(
+                            joint_q, left_pinch, right_pinch
+                        )
+
+                        # Build frame dict for LeRobotDataset
+                        frame = {
+                            "observation.state": state,
+                            "action": action,
+                            "task": self._current_task,
+                        }
+
+                        # Add camera images (use placeholders if cameras unavailable)
+                        frame["observation.images.head"] = camera_images.get(
+                            "head", self._create_placeholder_image()
+                        )
+                        frame["observation.images.left_wrist"] = camera_images.get(
+                            "left", self._create_placeholder_image()
+                        )
+                        frame["observation.images.right_wrist"] = camera_images.get(
+                            "right", self._create_placeholder_image()
+                        )
+
+                        self.dataset.add_frame(frame)
 
                 # Maintain loop frequency
                 elapsed = time.time() - loop_start
@@ -457,15 +484,16 @@ class WalkieTeleop:
             except Exception as e:
                 logger.error(f"Failed to go home: {e}")
 
-        # Save recording
-        if self.recorder:
+        # Save recording - CRITICAL: must call finalize()
+        if self.dataset:
             try:
                 if RECORD_RUNNING:
-                    self.recorder.end_episode()
-                self.recorder.save()
-                logger.info(f"Recording saved: {self.recorder.output_dir}")
+                    self.dataset.save_episode()
+                # CRITICAL: finalize() must be called to properly close Parquet writers
+                self.dataset.finalize()
+                logger.info(f"Dataset finalized: {self.dataset.root}")
             except Exception as e:
-                logger.error(f"Failed to save recording: {e}")
+                logger.error(f"Failed to finalize dataset: {e}")
 
         # Close camera reader
         if self.camera_reader:

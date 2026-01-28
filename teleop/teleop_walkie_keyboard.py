@@ -128,8 +128,9 @@ class KeyboardState:
 class KeyboardController:
     """Non-blocking keyboard input handler."""
 
-    def __init__(self):
+    def __init__(self, use_ssh: bool = False):
         self.state = KeyboardState()
+        self.use_ssh = use_ssh
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
@@ -137,42 +138,53 @@ class KeyboardController:
         """Start keyboard listener."""
         self._running = True
 
-        try:
-            # Try using pynput (cross-platform)
-            from pynput import keyboard
-
-            def on_press(key):
-                self._handle_key(key, pressed=True)
-
-            def on_release(key):
-                self._handle_key(key, pressed=False)
-
-            self._listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-            self._listener.start()
-            logger.info("Keyboard listener started (pynput)")
-
-        except ImportError:
-            # Fallback to sshkeyboard
+        if self.use_ssh:
+            self._start_sshkeyboard()
+        else:
             try:
-                from sshkeyboard import listen_keyboard
+                self._start_pynput()
+            except (ImportError, Exception) as e:
+                if isinstance(e, ImportError):
+                    logger.info("pynput not found, falling back to sshkeyboard")
+                else:
+                    logger.warning(f"pynput failed: {e}, falling back to sshkeyboard")
+                self._start_sshkeyboard()
 
-                def listener():
-                    listen_keyboard(
-                        on_press=lambda k: self._handle_sshkey(k, True),
-                        on_release=lambda k: self._handle_sshkey(k, False),
-                        until=None,
-                        sequential=False,
-                    )
+    def _start_pynput(self):
+        """Start pynput listener."""
+        from pynput import keyboard
 
-                self._thread = threading.Thread(target=listener, daemon=True)
-                self._thread.start()
-                logger.info("Keyboard listener started (sshkeyboard)")
+        def on_press(key):
+            self._handle_key(key, pressed=True)
 
-            except ImportError:
-                logger.error(
-                    "No keyboard library available. Install pynput or sshkeyboard."
+        def on_release(key):
+            self._handle_key(key, pressed=False)
+
+        self._listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        self._listener.start()
+        logger.info("Keyboard listener started (pynput)")
+
+    def _start_sshkeyboard(self):
+        """Start sshkeyboard listener."""
+        try:
+            from sshkeyboard import listen_keyboard
+
+            def listener():
+                listen_keyboard(
+                    on_press=lambda k: self._handle_sshkey(k, True),
+                    on_release=lambda k: self._handle_sshkey(k, False),
+                    until=None,
+                    sequential=False,
                 )
-                raise
+
+            self._thread = threading.Thread(target=listener, daemon=True)
+            self._thread.start()
+            logger.info("Keyboard listener started (sshkeyboard)")
+        except ImportError:
+            logger.error(
+                "No keyboard library available. Install pynput or sshkeyboard."
+            )
+            raise
 
     def _handle_key(self, key, pressed: bool):
         """Handle pynput key events."""
@@ -385,9 +397,10 @@ class KeyboardTeleop:
         self.args = args
         self.frequency = args.frequency
         self.show_joints = getattr(args, "show_joints", False)
+        self.ssh = getattr(args, "ssh", False)
 
         # Initialize components
-        self.keyboard = KeyboardController()
+        self.keyboard = KeyboardController(use_ssh=self.ssh)
         self.pose_ctrl = PoseController(
             translation_speed=args.translation_speed,
             rotation_speed=args.rotation_speed,
@@ -566,8 +579,9 @@ class JointKeyboardTeleop:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.frequency = args.frequency
+        self.ssh = getattr(args, "ssh", False)
 
-        self.keyboard = KeyboardController()
+        self.keyboard = KeyboardController(use_ssh=self.ssh)
         self.arm_controller: Optional[WalkieArmController] = None
 
         # Joint positions
@@ -783,6 +797,11 @@ def main():
         "--debug",
         action="store_true",
         help="Enable debug logging",
+    )
+    parser.add_argument(
+        "--ssh",
+        action="store_true",
+        help="Use sshkeyboard instead of pynput (useful for remote sessions)",
     )
     parser.add_argument(
         "--show-joints",

@@ -69,7 +69,8 @@ walkie-xr-teleop/
 │   │   └── walkie_arm_controller.py # High-level controller
 │   └── utils/
 │       ├── weighted_moving_filter.py # Motion smoothing
-│       └── lerobot_recorder.py       # LeRobot v3.0 recorder
+│       ├── dataset_config.py          # LeRobot v3.0 feature config
+│       └── lerobot_recorder.py        # DEPRECATED - use dataset_config.py
 ├── config/                           # Configuration files
 ├── data/                             # Recorded datasets
 ├── requirements.txt
@@ -296,21 +297,72 @@ During VR operation:
 
 ## Data Format
 
-Recorded data follows **LeRobot v3.0** format:
+Recorded data follows **LeRobot v3.0** format using the official `lerobot` package:
 
 ```
 data/task_name/
 ├── meta/
-│   ├── info.json         # Dataset metadata
-│   ├── episodes.jsonl    # Episode information
-│   └── stats.json        # Dataset statistics
+│   ├── info.json           # Dataset metadata
+│   ├── tasks.parquet       # Task descriptions
+│   ├── stats.json          # Dataset statistics
+│   └── episodes/           # Episode metadata (chunked)
+│       └── chunk-000/
+│           └── file-000.parquet
 ├── data/
-│   └── data.parquet      # Observation and action data
+│   └── chunk-000/
+│       └── file-000.parquet    # Observation and action data
 └── videos/
     ├── observation.images.head/
-    │   └── episode_000000.mp4
+    │   └── chunk-000/
+    │       └── file-000.mp4
     ├── observation.images.left_wrist/
     └── observation.images.right_wrist/
+```
+
+### Using the Dataset
+
+```python
+# Load recorded dataset for training
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+dataset = LeRobotDataset(
+    repo_id="walkie/pick_cube",
+    root="./data/pick_cube"
+)
+
+# Access samples
+sample = dataset[0]
+print(sample["observation.state"].shape)  # torch.Size([16])
+print(sample["action"].shape)              # torch.Size([16])
+print(sample["observation.images.head"].shape)  # torch.Size([3, 480, 640])
+```
+
+### Creating a Dataset Programmatically
+
+```python
+from teleop.utils.dataset_config import create_walkie_dataset
+
+# Create new dataset
+dataset = create_walkie_dataset(
+    repo_id="walkie/my_task",
+    root="./data/my_task",
+)
+
+# Add frames
+dataset.add_frame({
+    "observation.state": state_array,    # np.ndarray (16,)
+    "action": action_array,              # np.ndarray (16,)
+    "observation.images.head": head_img, # np.ndarray (H, W, 3)
+    "observation.images.left_wrist": left_img,
+    "observation.images.right_wrist": right_img,
+    "task": "Pick up the cube",
+})
+
+# Save episode
+dataset.save_episode()
+
+# CRITICAL: Must call finalize() before using dataset!
+dataset.finalize()
 ```
 
 ### State/Action Vector (16 dims)
@@ -414,7 +466,8 @@ sudo usermod -aG input $USER
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| pyarrow | >= 14.0.0 | LeRobot Parquet recording |
+| lerobot | >= 0.4.0 | LeRobot v3.0 dataset recording |
+| pyarrow | >= 14.0.0 | Parquet file support (via lerobot) |
 | vuer | >= 0.1.0 | VR communication |
 | pyzmq | >= 25.0.0 | ZMQ messaging |
 | meshcat | >= 0.3.2 | IK visualization |

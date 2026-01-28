@@ -78,13 +78,6 @@ class WalkieArmController:
         self._right_gripper_normalized = 0.0  # Normalized (0-1) for SDK
         self._last_command_time = 0.0
 
-        # Track last sent values to avoid flooding SDK with duplicate commands
-        self._last_sent_left_arm_q: Optional[np.ndarray] = None
-        self._last_sent_right_arm_q: Optional[np.ndarray] = None
-        self._last_sent_left_gripper: Optional[float] = None
-        self._last_sent_right_gripper: Optional[float] = None
-        self._position_tolerance = 1e-4  # Tolerance for position change detection
-
         # Initialize IK solver
         self.ik_solver: Optional[WalkieArmIK] = None
         if enable_ik:
@@ -248,68 +241,15 @@ class WalkieArmController:
 
         return self._send_gripper_command()
 
-    def _send_arm_command(self, force: bool = False) -> bool:
+    def _send_arm_command(self) -> bool:
         """Send current arm positions to robot.
 
-        Args:
-            force: If True, send command even if positions haven't changed.
-                   If False, skip sending if positions are within tolerance of last sent.
-
         Returns:
-            True if command was sent successfully (or skipped due to no change)
+            True if command was sent successfully
         """
-        # Check if positions have changed (only send on change to avoid flooding SDK)
-        positions_changed = force
-        grippers_changed = force
-
-        if not force:
-            # Check arm positions
-            if (
-                self._last_sent_left_arm_q is None
-                or self._last_sent_right_arm_q is None
-            ):
-                positions_changed = True
-            elif not np.allclose(
-                self._left_arm_q,
-                self._last_sent_left_arm_q,
-                atol=self._position_tolerance,
-            ):
-                positions_changed = True
-            elif not np.allclose(
-                self._right_arm_q,
-                self._last_sent_right_arm_q,
-                atol=self._position_tolerance,
-            ):
-                positions_changed = True
-
-            # Check grippers
-            if (
-                self._last_sent_left_gripper is None
-                or self._last_sent_right_gripper is None
-            ):
-                grippers_changed = True
-            elif (
-                abs(self._left_gripper_normalized - self._last_sent_left_gripper) > 0.01
-            ):
-                grippers_changed = True
-            elif (
-                abs(self._right_gripper_normalized - self._last_sent_right_gripper)
-                > 0.01
-            ):
-                grippers_changed = True
-
-        # Skip if nothing changed
-        if not positions_changed and not grippers_changed:
-            return True
-
         if self.simulation_mode or self.robot is None:
             logger.debug(f"[SIM] Left arm: {self._left_arm_q}")
             logger.debug(f"[SIM] Right arm: {self._right_arm_q}")
-            # Update last sent values even in simulation
-            self._last_sent_left_arm_q = self._left_arm_q.copy()
-            self._last_sent_right_arm_q = self._right_arm_q.copy()
-            self._last_sent_left_gripper = self._left_gripper_normalized
-            self._last_sent_right_gripper = self._right_gripper_normalized
             return True
 
         try:
@@ -331,13 +271,6 @@ class WalkieArmController:
             )
             self._last_command_time = time.time()
 
-            # Update last sent values on successful send
-            if success:
-                self._last_sent_left_arm_q = self._left_arm_q.copy()
-                self._last_sent_right_arm_q = self._right_arm_q.copy()
-                self._last_sent_left_gripper = self._left_gripper_normalized
-                self._last_sent_right_gripper = self._right_gripper_normalized
-
             logger.debug(f"[CMD] set_joint_positions returned: {success}")
 
             if success is None:
@@ -350,37 +283,15 @@ class WalkieArmController:
             logger.error(f"Failed to send arm command: {e}")
             return False
 
-    def _send_gripper_command(self, force: bool = False) -> bool:
+    def _send_gripper_command(self) -> bool:
         """Send current gripper positions to robot.
 
-        Args:
-            force: If True, send command even if positions haven't changed.
-
         Returns:
-            True if command was sent successfully (or skipped due to no change)
+            True if command was sent successfully
         """
-        # Check if grippers have changed
-        if not force:
-            if (
-                self._last_sent_left_gripper is not None
-                and self._last_sent_right_gripper is not None
-            ):
-                left_changed = (
-                    abs(self._left_gripper_normalized - self._last_sent_left_gripper)
-                    > 0.01
-                )
-                right_changed = (
-                    abs(self._right_gripper_normalized - self._last_sent_right_gripper)
-                    > 0.01
-                )
-                if not left_changed and not right_changed:
-                    return True  # No change, skip
-
         if self.simulation_mode or self.robot is None:
             logger.debug(f"[SIM] Left gripper: {self._left_gripper_normalized}")
             logger.debug(f"[SIM] Right gripper: {self._right_gripper_normalized}")
-            self._last_sent_left_gripper = self._left_gripper_normalized
-            self._last_sent_right_gripper = self._right_gripper_normalized
             return True
 
         try:
@@ -390,9 +301,6 @@ class WalkieArmController:
                 right_gripper=self._right_gripper_normalized,
                 blocking=False,
             )
-            if success:
-                self._last_sent_left_gripper = self._left_gripper_normalized
-                self._last_sent_right_gripper = self._right_gripper_normalized
             return success
         except Exception as e:
             logger.error(f"Failed to send gripper command: {e}")
@@ -437,7 +345,22 @@ class WalkieArmController:
         state = self.robot.arm.get_joint_states()
         if state is None:
             logger.warning("Failed to get joint states from robot")
-            return self.get_state()  # Fall back to simulated
+            # Fall back to returning internal state (not recursive call)
+            return {
+                "left_arm": {
+                    "positions": self._left_arm_q.tolist(),
+                    "velocities": [0.0] * self.config.num_arm_joints,
+                    "torques": [0.0] * self.config.num_arm_joints,
+                },
+                "right_arm": {
+                    "positions": self._right_arm_q.tolist(),
+                    "velocities": [0.0] * self.config.num_arm_joints,
+                    "torques": [0.0] * self.config.num_arm_joints,
+                },
+                "left_gripper": self._left_gripper,
+                "right_gripper": self._right_gripper,
+                "timestamp": time.time(),
+            }
 
         state["timestamp"] = time.time()
 
@@ -482,7 +405,7 @@ class WalkieArmController:
         self._left_gripper_normalized = 0.0
         self._right_gripper_normalized = 0.0
 
-        return self._send_arm_command(force=True)  # Always send home command
+        return self._send_arm_command()
 
     def is_connected(self) -> bool:
         """Check if connected to robot."""

@@ -1,4 +1,51 @@
 # Copyright (c) 2025, Walkie Robotics. All Rights Reserved.
+"""
+DEPRECATED: This module is deprecated and will be removed in a future version.
+
+Please use the official LeRobot package instead:
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+Or use the Walkie helper:
+
+    from teleop.utils.dataset_config import create_walkie_dataset
+
+Example migration:
+    # OLD (deprecated):
+    from teleop.utils.lerobot_recorder import LeRobotRecorder
+    recorder = LeRobotRecorder(output_dir="./data", repo_id="walkie/demo")
+    recorder.start_episode()
+    recorder.add_frame(state=s, action=a, images={"head": img})
+    recorder.end_episode()
+    recorder.save()
+
+    # NEW (recommended):
+    from teleop.utils.dataset_config import create_walkie_dataset
+    dataset = create_walkie_dataset(repo_id="walkie/demo", root="./data")
+    dataset.add_frame({
+        "observation.state": s,
+        "action": a,
+        "observation.images.head": img,
+        "task": "my task",
+    })
+    dataset.save_episode()
+    dataset.finalize()  # CRITICAL!
+
+See: https://huggingface.co/docs/lerobot/lerobot-dataset-v3
+"""
+
+import warnings
+
+warnings.warn(
+    "lerobot_recorder.py is deprecated. Use 'from lerobot.datasets.lerobot_dataset import LeRobotDataset' "
+    "or 'from teleop.utils.dataset_config import create_walkie_dataset' instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
+# Original module content below (kept for backward compatibility)
+# ============================================================================
+
 """LeRobot v3.0 dataset recorder for Walkie robot teleoperation.
 
 This module provides recording capabilities compatible with LeRobot v3.0 format,
