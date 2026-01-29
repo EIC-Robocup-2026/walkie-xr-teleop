@@ -81,8 +81,8 @@ walkie-xr-teleop/
 
 ### Prerequisites
 
-- Ubuntu 20.04/22.04 (recommended) or macOS
-- Python 3.8 - 3.11
+- Ubuntu 24.04 (recommended)
+- Python 3.11
 - Conda (Miniconda or Anaconda)
 
 ### Step 1: Create Conda Environment
@@ -104,17 +104,6 @@ Pinocchio is best installed via conda-forge:
 conda install -c conda-forge pinocchio -y
 ```
 
-**Alternative (Ubuntu only):**
-```bash
-# Add robotpkg repository
-sudo sh -c "echo 'deb [arch=amd64] http://robotpkg.openrobots.org/packages/debian/pub $(lsb_release -cs) robotpkg' > /etc/apt/sources.list.d/robotpkg.list"
-curl http://robotpkg.openrobots.org/packages/debian/robotpkg.key | sudo apt-key add -
-sudo apt update
-
-# Install Pinocchio
-sudo apt install robotpkg-py3*-pinocchio
-```
-
 ### Step 3: Install CasADi (Optimization)
 
 ```bash
@@ -126,7 +115,7 @@ pip install casadi
 
 ```bash
 # Clone the repository
-git clone <repository-url> walkie-xr-teleop
+git clone git@github.com:EIC-Robocup-2026/walkie-xr-teleop.git
 cd walkie-xr-teleop
 
 # Install Python dependencies
@@ -138,8 +127,8 @@ pip install -r requirements.txt
 The WalkieSDK is required for communicating with the real robot:
 
 ```bash
-# Clone WalkieSDK (if not already available)
-git clone <walkie-sdk-repo-url> walkie-sdk
+# Clone WalkieSDK
+git clone --branch feat/wip_zenoh_transport_issac_lab git@github.com:EIC-Robocup-2026/walkie-sdk.git walkie-sdk
 cd walkie-sdk
 
 # Install in development mode
@@ -448,30 +437,3 @@ On Linux, you may need to run with sudo or add user to input group:
 sudo usermod -aG input $USER
 # Then log out and log back in
 ```
-
-## Dependencies
-
-### Required
-
-| Package | Version | Purpose |
-|---------|---------|---------|
-| numpy | >= 1.24.0 | Numerical computing |
-| scipy | >= 1.10.0 | Scientific computing |
-| pinocchio | >= 3.0.0 | Robot kinematics/dynamics |
-| casadi | >= 3.6.0 | Optimization solver |
-| opencv-python | >= 4.8.0 | Image processing |
-| pynput | >= 1.7.0 | Keyboard input |
-
-### Optional
-
-| Package | Version | Purpose |
-|---------|---------|---------|
-| lerobot | >= 0.4.0 | LeRobot v3.0 dataset recording |
-| pyarrow | >= 14.0.0 | Parquet file support (via lerobot) |
-| vuer | >= 0.1.0 | VR communication |
-| pyzmq | >= 25.0.0 | ZMQ messaging |
-| meshcat | >= 0.3.2 | IK visualization |
-
-## License
-
-Copyright (c) 2025, Walkie Robotics. All Rights Reserved.
